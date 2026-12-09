@@ -12,6 +12,9 @@ pipeline {
 
         LOCAL_IMAGE  = 'backend-app:latest'
         REMOTE_IMAGE = 'louaysassi/louaysassi-2sde1-gestionprojets:latest'
+        // Same image with a unique tag per build, so Kubernetes sees a new version and rolls it out
+        BUILD_IMAGE  = "louaysassi/louaysassi-2sde1-gestionprojets:${env.BUILD_NUMBER}"
+        K8S_NS       = 'devops'
         NETWORK      = 'app-network'
         DB_NAME      = 'test_db'
         // Jenkins already uses 8080 on this VM, so the backend is published on 8089.
@@ -89,7 +92,10 @@ pipeline {
                     sh '''
                         echo "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USER" --password-stdin
                         docker tag "$LOCAL_IMAGE" "$REMOTE_IMAGE"
+                        docker tag "$LOCAL_IMAGE" "$BUILD_IMAGE"
                         docker push "$REMOTE_IMAGE"
+                        docker push "$BUILD_IMAGE"
+                        docker rmi "$BUILD_IMAGE"
                         docker logout
                     '''
                 }
@@ -171,6 +177,48 @@ pipeline {
                     docker compose -f monitoring/docker-compose.yml up -d
                     docker compose -f monitoring/docker-compose.yml ps
                 '''
+            }
+        }
+
+        stage('Deploy to Kubernetes') {
+            steps {
+                // If Minikube is stopped, this stage turns yellow (UNSTABLE) and the build stays SUCCESS.
+                catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
+                    withCredentials([file(credentialsId: 'minikube-kubeconfig', variable: 'KUBECONFIG')]) {
+                        sh '''
+                            if ! kubectl cluster-info --request-timeout=10s >/dev/null 2>&1; then
+                                echo "Minikube is not reachable (run: minikube start). Kubernetes deployment skipped."
+                                exit 1
+                            fi
+
+                            kubectl apply -f k8s-app/namespace.yaml
+
+                            if ! kubectl get secret mysql-secret -n "$K8S_NS" >/dev/null 2>&1; then
+                                echo "Secret mysql-secret is missing (it is not stored in Git). Create it once:"
+                                echo "  kubectl apply -f k8s-app/mysql/secret.yaml"
+                                exit 1
+                            fi
+
+                            echo "=== MySQL ==="
+                            kubectl apply -f k8s-app/mysql/configmap.yaml -f k8s-app/mysql/pv.yaml -f k8s-app/mysql/pvc.yaml \
+                                          -f k8s-app/mysql/deployment.yaml -f k8s-app/mysql/service.yaml
+                            kubectl rollout status deployment/mysql -n "$K8S_NS" --timeout=180s
+
+                            echo "=== Backend: image $BUILD_IMAGE ==="
+                            kubectl apply -f k8s-app/backend/configmap.yaml -f k8s-app/backend/service.yaml
+                            sed "s#image: spring-backend:1.0#image: $BUILD_IMAGE#" k8s-app/backend/deployment.yaml | kubectl apply -f -
+                            kubectl rollout status deployment/spring-backend -n "$K8S_NS" --timeout=300s
+
+                            echo "=== Frontend ==="
+                            kubectl apply -f k8s-app/frontend/
+                            kubectl rollout status deployment/frontend -n "$K8S_NS" --timeout=300s
+
+                            echo "=== Pods and Services ==="
+                            kubectl get pods,svc -n "$K8S_NS" -o wide
+                            kubectl rollout history deployment/spring-backend -n "$K8S_NS" | tail -5
+                        '''
+                    }
+                }
             }
         }
     }
