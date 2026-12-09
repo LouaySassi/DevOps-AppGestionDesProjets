@@ -6,6 +6,13 @@ pipeline {
         githubPush()
     }
 
+    // Manual builds only ("Build with Parameters"): skip the analysis when SonarQube is stopped
+    // to free RAM for Minikube. Webhook builds always use the default (analysis on).
+    parameters {
+        booleanParam(name: 'SKIP_SONARQUBE', defaultValue: false,
+                     description: 'Skip SonarQube + Quality Gate (Kubernetes mode, SonarQube stopped)')
+    }
+
     environment {
         JAVA_HOME = '/usr/lib/jvm/java-17-openjdk-amd64'
         PATH = "/usr/lib/jvm/java-17-openjdk-amd64/bin:${env.PATH}"
@@ -47,6 +54,7 @@ pipeline {
         }
 
         stage('SonarQube') {
+            when { expression { !params.SKIP_SONARQUBE } }
             steps {
                 dir('backend') {
                     // Server URL and token are injected by Jenkins (Manage Jenkins > System > SonarQube servers)
@@ -58,6 +66,7 @@ pipeline {
         }
 
         stage('Quality Gate') {
+            when { expression { !params.SKIP_SONARQUBE } }
             steps {
                 timeout(time: 5, unit: 'MINUTES') {
                     waitForQualityGate abortPipeline: true

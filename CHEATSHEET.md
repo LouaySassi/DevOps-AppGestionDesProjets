@@ -140,3 +140,30 @@ SonarQube needs about 10% of the disk free. If that's still not enough, expand t
 sudo growpart /dev/sda 2
 sudo resize2fs /dev/sda2
 ```
+
+---
+
+## 🎓 Validation runbook
+
+### Part 1: pipeline + SonarQube + monitoring
+```bash
+bash ~/DevOps-AppGestionDesProjets/scripts/mode-pipeline.sh
+```
+Then push any small change. The webhook starts the full pipeline: SonarQube + Quality Gate run.
+`Deploy to Kubernetes` is **yellow** (Minikube stopped, skipped on purpose); the build is SUCCESS.
+Show: Jenkins stages, SonarQube dashboard (0 issues, coverage), Prometheus targets, Grafana dashboard.
+
+### Part 2: Kubernetes + pipeline
+```bash
+bash ~/DevOps-AppGestionDesProjets/scripts/mode-k8s.sh
+```
+In Jenkins: job **SpringBoot-Maven-Pipeline → Build with Parameters → tick `SKIP_SONARQUBE` → Build**.
+The pipeline skips SonarQube + Quality Gate, and **Deploy to Kubernetes** is **green**: rolling update of the backend Pods.
+Do **not** push in this mode (a push builds with SonarQube on, which is stopped).
+Show:
+```bash
+kubectl get all -n devops
+kubectl rollout history deployment/spring-backend -n devops
+kubectl describe deployment spring-backend -n devops | grep Image
+```
+and the app at http://localhost:30080.
