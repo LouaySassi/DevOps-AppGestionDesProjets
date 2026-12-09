@@ -4,6 +4,13 @@ pipeline {
     environment {
         JAVA_HOME = '/usr/lib/jvm/java-17-openjdk-amd64'
         PATH = "/usr/lib/jvm/java-17-openjdk-amd64/bin:${env.PATH}"
+
+        LOCAL_IMAGE  = 'backend-app:latest'
+        REMOTE_IMAGE = 'louaysassi/louaysassi-2sde1-gestionprojets:latest'
+        NETWORK      = 'app-network'
+        DB_NAME      = 'test_db'
+        // Jenkins already uses 8080 on this VM, so the backend is published on 8089.
+        APP_PORT     = '8089'
     }
 
     stages {
@@ -14,15 +21,100 @@ pipeline {
             }
         }
 
-        stage('Compile') {
+        stage('Build & Test Maven') {
             steps {
                 dir('backend') {
+                    sh 'mvn -B clean package'
+                }
+            }
+        }
+
+        stage('Docker Build') {
+            steps {
+                dir('backend') {
+                    sh 'docker build -t "$LOCAL_IMAGE" .'
+                }
+            }
+        }
+
+        stage('Docker Push') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'dockerhub-credentials',
+                                                  usernameVariable: 'DOCKER_USER',
+                                                  passwordVariable: 'DOCKER_PASSWORD')]) {
                     sh '''
-                        java -version
-                        mvn -version
-                        mvn -B clean compile
+                        echo "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USER" --password-stdin
+                        docker tag "$LOCAL_IMAGE" "$REMOTE_IMAGE"
+                        docker push "$REMOTE_IMAGE"
+                        docker logout
                     '''
                 }
+            }
+        }
+
+        stage('Deploy MySQL') {
+            steps {
+                withCredentials([string(credentialsId: 'mysql-root-password', variable: 'DB_PASSWORD')]) {
+                    sh '''
+                        docker network inspect "$NETWORK" >/dev/null 2>&1 || docker network create "$NETWORK"
+
+                        if docker ps -a --format '{{.Names}}' | grep -qx mysql; then
+                            docker start mysql
+                        else
+                            docker run -d --name mysql --network "$NETWORK" \
+                                -e MYSQL_ROOT_PASSWORD="$DB_PASSWORD" \
+                                -e MYSQL_DATABASE="$DB_NAME" \
+                                -v mysql-data:/var/lib/mysql \
+                                mysql:8.0
+                        fi
+
+                        echo "Waiting for MySQL..."
+                        for i in $(seq 1 30); do
+                            if docker exec -e MYSQL_PWD="$DB_PASSWORD" mysql mysqladmin ping -uroot --silent; then
+                                echo "MySQL is ready"; exit 0
+                            fi
+                            sleep 3
+                        done
+                        echo "MySQL did not become ready"; docker logs --tail 30 mysql; exit 1
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy backend-app') {
+            steps {
+                withCredentials([string(credentialsId: 'mysql-root-password', variable: 'DB_PASSWORD')]) {
+                    sh '''
+                        docker rm -f backend-app 2>/dev/null || true
+                        docker pull "$REMOTE_IMAGE"
+                        docker run -d --name backend-app --network "$NETWORK" \
+                            -p "$APP_PORT":8080 \
+                            -e SPRING_DATASOURCE_URL="jdbc:mysql://mysql:3306/$DB_NAME?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true" \
+                            -e SPRING_DATASOURCE_USERNAME=root \
+                            -e SPRING_DATASOURCE_PASSWORD="$DB_PASSWORD" \
+                            "$REMOTE_IMAGE"
+                    '''
+                }
+            }
+        }
+
+        stage('Verify Deployment') {
+            steps {
+                sh '''
+                    echo "Waiting for Spring Boot to start..."
+                    for i in $(seq 1 30); do
+                        if docker logs backend-app 2>&1 | grep -q "Started BackendApplication"; then
+                            docker ps
+                            docker logs --tail 40 backend-app
+                            exit 0
+                        fi
+                        sleep 3
+                    done
+                    echo "Backend did not start"
+                    docker ps -a
+                    docker logs --tail 80 backend-app
+                    exit 1
+                '''
             }
         }
     }
