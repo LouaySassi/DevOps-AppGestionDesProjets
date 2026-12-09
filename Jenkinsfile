@@ -147,6 +147,8 @@ pipeline {
                         if docker logs backend-app 2>&1 | grep -q "Started BackendApplication"; then
                             docker ps
                             docker logs --tail 40 backend-app
+                            echo "Health check:"
+                            curl -fsS "http://localhost:$APP_PORT/actuator/health" | grep -q '"status":"UP"'
                             exit 0
                         fi
                         sleep 3
@@ -155,6 +157,16 @@ pipeline {
                     docker ps -a
                     docker logs --tail 80 backend-app
                     exit 1
+                '''
+            }
+        }
+
+        stage('Deploy Monitoring') {
+            steps {
+                // Prometheus scrapes backend-app:8080/actuator/prometheus; Grafana shows the dashboard on :3000
+                sh '''
+                    docker compose -f monitoring/docker-compose.yml up -d
+                    docker compose -f monitoring/docker-compose.yml ps
                 '''
             }
         }
