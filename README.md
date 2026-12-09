@@ -157,53 +157,38 @@ L'application s'ouvre automatiquement sur **http://localhost:4200**
 
 ---
 
-## 🔧 Intégration Jenkins (CI/CD)
+## 🔧 Pipeline CI/CD Jenkins
 
-Ce projet est conçu pour être intégré dans un pipeline Jenkins. Un `Jenkinsfile` peut être ajouté à la racine du dépôt pour automatiser les étapes suivantes :
+Le `Jenkinsfile` à la racine du dépôt est utilisé par Jenkins en mode **Pipeline script from SCM**
+(dépôt `https://github.com/LouaySassi/DevOps-AppGestionDesProjets.git`, branche `main`).
 
 ```
-Checkout SCM → Build Backend (mvn) → Tests → Build Frontend (npm) → Archive Artifacts
+Git → Jenkins → Checkout → Build & Test Maven → Docker Build → Docker Push
+    → Déploiement MySQL → Déploiement backend-app → Vérification avec logs
 ```
 
-Exemple de pipeline :
+| Étape | Rôle | Commandes principales |
+|---|---|---|
+| Checkout | Récupère le code depuis GitHub | `git` (étape Jenkins) |
+| Build & Test Maven | Compile, exécute les tests et produit le JAR | `mvn -B clean package` |
+| Docker Build | Construit l'image à partir de `backend/Dockerfile` | `docker build -t backend-app:latest .` |
+| Docker Push | Publie l'image sur Docker Hub (identifiants Jenkins `dockerhub-credentials`) | `docker login --password-stdin`, `docker tag`, `docker push`, `docker logout` |
+| Déploiement MySQL | Crée le réseau et lance le conteneur `mysql` (mot de passe Jenkins `mysql-root-password`) | `docker network create app-network`, `docker run -d --name mysql ... mysql:8.0`, `mysqladmin ping` |
+| Déploiement backend-app | Supprime l'ancien conteneur, récupère l'image publiée et lance `backend-app` | `docker rm -f backend-app`, `docker pull`, `docker run -d --name backend-app -p 8089:8080 ...` |
+| Vérification | Vérifie que les conteneurs tournent et que Spring Boot a démarré | `docker ps`, `docker logs backend-app` |
 
-```groovy
-pipeline {
-    agent any
-    stages {
-        stage('Checkout') {
-            steps { checkout scm }
-        }
-        stage('Build Backend') {
-            steps {
-                dir('backend') {
-                    sh 'mvn clean package -DskipTests'
-                }
-            }
-        }
-        stage('Test Backend') {
-            steps {
-                dir('backend') {
-                    sh 'mvn test'
-                }
-            }
-        }
-        stage('Build Frontend') {
-            steps {
-                dir('frontend') {
-                    sh 'npm install'
-                    sh 'npm run build'
-                }
-            }
-        }
-        stage('Archive') {
-            steps {
-                archiveArtifacts artifacts: 'backend/target/*.jar', fingerprint: true
-            }
-        }
-    }
-}
-```
+**Images Docker**
+- Image locale : `backend-app:latest`
+- Image publiée : `louaysassi/louaysassi-2sde1-gestionprojets:latest`
+
+**Réseau et configuration**
+- Les conteneurs `mysql` et `backend-app` partagent le réseau Docker `app-network` ; le backend joint la base via le nom d'hôte `mysql`.
+- La connexion est injectée par variables d'environnement (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`), lues par `application.properties`.
+- Aucun mot de passe n'est écrit dans le dépôt : ils proviennent des Credentials Jenkins.
+- Les données MySQL sont conservées dans le volume Docker `mysql-data`.
+- Jenkins utilise déjà le port 8080 de la VM : le backend est publié sur **http://localhost:8089** (ex. `http://localhost:8089/entreprise/all`).
+
+**Tests** : les tests utilisent une base H2 en mémoire (`backend/src/test/resources/application.properties`), le build n'a donc pas besoin de MySQL.
 
 ---
 
@@ -220,7 +205,7 @@ pipeline {
 | Build backend | Apache Maven |
 | Build frontend | npm / Angular CLI |
 | CI/CD | Jenkins |
-| Conteneurisation | Docker *(à venir)* |
+| Conteneurisation | Docker, Docker Hub |
 
 ---
 
