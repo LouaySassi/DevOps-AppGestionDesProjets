@@ -21,10 +21,46 @@ pipeline {
             }
         }
 
-        stage('Build & Test Maven') {
+        stage('Build') {
             steps {
                 dir('backend') {
-                    sh 'mvn -B clean package'
+                    sh 'mvn -B clean compile'
+                }
+            }
+        }
+
+        stage('Tests') {
+            steps {
+                dir('backend') {
+                    // Runs the unit tests; JaCoCo writes target/site/jacoco/jacoco.xml
+                    sh 'mvn -B test'
+                }
+            }
+        }
+
+        stage('SonarQube') {
+            steps {
+                dir('backend') {
+                    // Server URL and token are injected by Jenkins (Manage Jenkins > System > SonarQube servers)
+                    withSonarQubeEnv('SonarQube') {
+                        sh 'mvn -B sonar:sonar'
+                    }
+                }
+            }
+        }
+
+        stage('Quality Gate') {
+            steps {
+                timeout(time: 5, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
+            }
+        }
+
+        stage('Package') {
+            steps {
+                dir('backend') {
+                    sh 'mvn -B package -DskipTests'
                 }
             }
         }
