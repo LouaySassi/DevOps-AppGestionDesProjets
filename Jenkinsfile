@@ -73,7 +73,7 @@ pipeline {
         stage('Docker Build') {
             steps {
                 dir('backend') {
-                    sh '''
+:                    sh '''
                         docker build -t "$LOCAL_IMAGE" .
                         docker image prune -f
                     '''
