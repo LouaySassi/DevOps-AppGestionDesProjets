@@ -1,6 +1,11 @@
 pipeline {
     agent any
 
+    // Start a build when GitHub sends a push webhook (http://<jenkins>/github-webhook/)
+    triggers {
+        githubPush()
+    }
+
     environment {
         JAVA_HOME = '/usr/lib/jvm/java-17-openjdk-amd64'
         PATH = "/usr/lib/jvm/java-17-openjdk-amd64/bin:${env.PATH}"
